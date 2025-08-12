@@ -1,8 +1,7 @@
-
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarIcon, Upload, AlertTriangle } from 'lucide-react';
+import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
+import { CalendarIcon, Upload, AlertTriangle, Loader2 } from 'lucide-react';
 import { format, parse, isValid } from 'date-fns';
 import { cn } from '@/lib/utils';
 import PhoneInput from 'react-phone-input-2';
@@ -37,6 +36,7 @@ import {
 } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
 import axios from 'axios';
 
@@ -56,6 +56,11 @@ const hasChanges = (current, initial) => {
       if (current[key] !== initial[key]) {
         return true;
       }
+    } else if (key === 'treatments' || key === 'times') {
+      // Compare arrays (sorted)
+      if (JSON.stringify((current[key] || []).slice().sort()) !== JSON.stringify((initial[key] || []).slice().sort())) {
+        return true;
+      }
     } else if (current[key] !== initial[key]) {
       return true;
     }
@@ -65,6 +70,29 @@ const hasChanges = (current, initial) => {
 
 const EditTherapist = ({ therapist, open, onOpenChange }) => {
   const queryClient = useQueryClient();
+
+  // Fetch treatments from API
+  const {
+    data: treatmentsData,
+    isLoading: treatmentsLoading,
+    error: treatmentsError,
+  } = useQuery({
+    queryKey: ['treatments'],
+    queryFn: async () => {
+      const response = await axios.get('http://localhost:5000/api/treatments');
+      return response.data;
+    },
+  });
+
+  const treatments = treatmentsData?.treatments || [];
+
+  // Available time slots from 9:00 AM to 7:00 PM
+  const timeSlots = [
+    '9:00 AM', '10:00 AM', '11:00 AM', '12:00 PM',
+    '1:00 PM', '2:00 PM', '3:00 PM', '4:00 PM',
+    '5:00 PM', '6:00 PM', '7:00 PM',
+  ];
+
   // Initialize React Hook Form
   const form = useForm({
     defaultValues: {
@@ -78,22 +106,97 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
       nic_number: '',
       work_start_year: '',
       image: null,
+      treatments: [],
+      times: [],
     },
   });
 
   // State for image preview, initial values, and changed fields
-  const [imagePreview, setImagePreview] = useState(therapist?.image || null);
+  const [imagePreview, setImagePreview] = useState(null);
   const [initialValues, setInitialValues] = useState({});
   const [changedFields, setChangedFields] = useState({});
 
-  // Pre-fill form with therapist data
+  // Parse and normalize DB data for form's initial values and pre-select checkboxes
   useEffect(() => {
     if (therapist && open) {
+      // Parse date_of_birth from format like: "Tue, 05 Aug 2025 20:00:14 GMT"
       const parsedDate = therapist.date_of_birth
-        ? parse(therapist.date_of_birth, 'yyyy-MM-dd', new Date())
+        ? parse(therapist.date_of_birth, "EEE, dd MMM yyyy HH:mm:ss 'GMT'", new Date())
         : null;
+
+      let therapistTreatments = [];
+      let therapistTimes = [];
+
+      try {
+        // Parse treatments field, normalize to number array
+        if (therapist.treatments) {
+          if (typeof therapist.treatments === 'string') {
+            try {
+              const parsed = JSON.parse(therapist.treatments);
+              if (Array.isArray(parsed)) {
+                therapistTreatments = parsed.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id));
+              } else {
+                // fallback comma separated
+                therapistTreatments = therapist.treatments
+                  .split(',')
+                  .map((t) => parseInt(t.trim(), 10))
+                  .filter((id) => !isNaN(id));
+              }
+            } catch {
+              therapistTreatments = therapist.treatments
+                .split(',')
+                .map((t) => parseInt(t.trim(), 10))
+                .filter((id) => !isNaN(id));
+            }
+          } else if (Array.isArray(therapist.treatments)) {
+            therapistTreatments = therapist.treatments.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id));
+          }
+        }
+      } catch (error) {
+        console.error('Error parsing treatments:', error);
+        therapistTreatments = [];
+      }
+
+      try {
+        // Parse service_times field and normalize to your timeSlots format
+        if (therapist.service_times) {
+          if (typeof therapist.service_times === 'string') {
+            let timesArray = [];
+            try {
+              const parsed = JSON.parse(therapist.service_times);
+              if (Array.isArray(parsed)) {
+                timesArray = parsed;
+              } else {
+                timesArray = therapist.service_times.split(',').map((t) => t.trim());
+              }
+            } catch {
+              timesArray = therapist.service_times.split(',').map((t) => t.trim());
+            }
+
+            // Normalize times like "10.00.am" to "10:00 AM"
+            therapistTimes = timesArray
+              .map((timeStr) => {
+                let t = timeStr.toLowerCase().replace(/\./g, ':').replace(/\s+/g, '');
+                t = t.replace(/am$/, ' AM').replace(/pm$/, ' PM');
+                if (!t.includes(' AM') && !t.includes(' PM')) {
+                  if (t.endsWith('am')) t = t.replace('am', ' AM');
+                  else if (t.endsWith('pm')) t = t.replace('pm', ' PM');
+                }
+                return t.trim();
+              })
+              .filter((t) => timeSlots.includes(t));
+          } else if (Array.isArray(therapist.service_times)) {
+            therapistTimes = therapist.service_times.filter((t) => timeSlots.includes(t));
+          }
+        }
+      } catch (error) {
+        console.error('Error parsing service_times:', error);
+        therapistTimes = [];
+      }
+
+      // Set up default values for the form
       const defaultValues = {
-        fullName: therapist.name || '',
+        fullName: therapist.full_name || therapist.name || '',
         dateOfBirth: isValid(parsedDate) ? parsedDate : null,
         phone: therapist.phone || '',
         email: therapist.email || '',
@@ -103,15 +206,22 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
         nic_number: therapist.nic_number || '',
         work_start_year: therapist.work_start_year ? therapist.work_start_year.toString() : '',
         image: null,
+        treatments: therapistTreatments,
+        times: therapistTimes,
       };
+
       form.reset(defaultValues);
+
+      // Build full image url if available
+      setImagePreview(
+        therapist.image_path ? `http://localhost:5000/${therapist.image_path}` : null
+      );
       setInitialValues(defaultValues);
-      setImagePreview(therapist.image || null);
       setChangedFields({});
     }
-  }, [therapist, open, form]);
+  }, [therapist, open, form, treatments]);
 
-  // Define mutation for updating therapist
+  // Mutation for updating therapist
   const mutation = useMutation({
     mutationFn: async (data) => {
       const formData = new FormData();
@@ -128,6 +238,9 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
       if (data.work_start_year) formData.append('work_start_year', data.work_start_year);
       if (data.image) formData.append('image', data.image);
 
+      formData.append('treatments', JSON.stringify(data.treatments || []));
+      formData.append('times', JSON.stringify(data.times || []));
+
       const response = await axios.put(`http://localhost:5000/api/therapists/${therapist.id}`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
         validateStatus: (status) => status >= 200 && status < 300,
@@ -135,7 +248,6 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
       return response.data;
     },
     onSuccess: (data) => {
-      console.log('Update success:', data);
       toast.success(data.message || 'Therapist updated successfully', {
         style: { background: '#d1fae5', color: '#065f46', fontWeight: 'bold' },
         icon: '✅',
@@ -146,11 +258,14 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
       setChangedFields({});
     },
     onError: (error) => {
-      console.error('Update error:', {
-        message: error.message,
-        response: error.response ? { status: error.response.status, data: error.response.data } : null,
+      const errorMessage =
+        error.response?.data?.error || error.message || 'Failed to update therapist';
+
+      toast.error(errorMessage, {
+        style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+        icon: '❌',
+        duration: 5000,
       });
-      // Suppress toast for errors
     },
   });
 
@@ -164,9 +279,10 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
     if (therapist && open && hasChanges(form.getValues(), initialValues)) {
       const formattedData = {
         ...form.getValues(),
-        dateOfBirth: form.getValues().dateOfBirth && isValid(form.getValues().dateOfBirth)
-          ? form.getValues().dateOfBirth
-          : null,
+        dateOfBirth:
+          form.getValues().dateOfBirth && isValid(form.getValues().dateOfBirth)
+            ? form.getValues().dateOfBirth
+            : null,
         image: form.getValues().image || null,
       };
       mutation.mutate(formattedData);
@@ -177,13 +293,29 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
   const handleImageChange = (event, field) => {
     const file = event.target.files[0];
     if (file) {
+      if (!['image/png', 'image/jpeg', 'image/gif'].includes(file.type)) {
+        toast.error('Invalid image type. Use PNG, JPG, or GIF.', {
+          style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+          icon: '❌',
+          duration: 5000,
+        });
+        return;
+      }
+      if (file.size > 2 * 1024 * 1024) {
+        toast.error('Image size exceeds 2MB limit.', {
+          style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+          icon: '❌',
+          duration: 5000,
+        });
+        return;
+      }
       field.onChange(file);
       const previewUrl = URL.createObjectURL(file);
       setImagePreview(previewUrl);
       handleFieldChange('image', file);
     } else {
       field.onChange(null);
-      setImagePreview(therapist?.image || null);
+      setImagePreview(therapist?.image_path ? `http://localhost:5000/${therapist.image_path}` : null);
       handleFieldChange('image', null);
     }
   };
@@ -392,8 +524,10 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
                     </FormControl>
                     <SelectContent className="bg-white">
                       <SelectItem value="Therapist">Therapist</SelectItem>
+                      <SelectItem value="Counselor">Counselor</SelectItem>
+                      <SelectItem value="Psychologist">Psychologist</SelectItem>
+                      <SelectItem value="Psychiatrist">Psychiatrist</SelectItem>
                       <SelectItem value="Senior Therapist">Senior Therapist</SelectItem>
-                      <SelectItem value="Lead Therapist">Lead Therapist</SelectItem>
                     </SelectContent>
                   </Select>
                   <FormMessage className="flex items-center gap-1 text-red-500">
@@ -417,14 +551,20 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
                 <FormItem className="flex items-center justify-between">
                   <FormLabel>Gender</FormLabel>
                   <FormControl>
-                    <Switch
-                      checked={field.value === 'Female'}
-                      onCheckedChange={(checked) => {
-                        const value = checked ? 'Female' : 'Male';
-                        field.onChange(value);
-                        handleFieldChange('gender', value);
-                      }}
-                    />
+                    <div className="flex items-center space-x-4">
+                      <Switch
+                        checked={field.value === 'Female'}
+                        onCheckedChange={(checked) => {
+                          const value = checked ? 'Female' : 'Male';
+                          field.onChange(value);
+                          handleFieldChange('gender', value);
+                        }}
+                        className="data-[state=checked]:bg-slate-900"
+                      />
+                      <span className="text-sm text-gray-600">
+                        {field.value === 'Female' ? 'Female' : 'Male'}
+                      </span>
+                    </div>
                   </FormControl>
                   <FormMessage className="flex items-center gap-1 text-red-500">
                     {form.formState.errors.gender && (
@@ -438,7 +578,39 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
               )}
             />
 
-            
+            {/* NIC Number */}
+            <FormField
+              control={form.control}
+              name="nic_number"
+              rules={{
+                required: 'NIC number is required',
+                pattern: {
+                  value: /^[0-9]{9}[vVxX]|[0-9]{12}$/,
+                  message: 'Invalid NIC number (e.g., 123456789V or 123456789012)',
+                },
+              }}
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>NIC Number</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder="Enter NIC number"
+                      {...field}
+                      className="border-gray-300"
+                      onBlur={() => handleFieldChange('nic_number', field.value)}
+                    />
+                  </FormControl>
+                  <FormMessage className="flex items-center gap-1 text-red-500">
+                    {form.formState.errors.nic_number && (
+                      <>
+                        <AlertTriangle className="h-4 w-4" />
+                        {form.formState.errors.nic_number.message}
+                      </>
+                    )}
+                  </FormMessage>
+                </FormItem>
+              )}
+            />
 
             {/* Work Start Year */}
             <FormField
@@ -475,6 +647,118 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
               )}
             />
 
+            {/* Treatments */}
+            <FormField
+              control={form.control}
+              name="treatments"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Available Treatments</FormLabel>
+                  <FormControl>
+                    <div className="space-y-3 max-h-40 overflow-y-auto border border-gray-300 rounded-md p-3">
+                      {treatmentsLoading ? (
+                        <div className="flex items-center justify-center py-4">
+                          <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                          <span className="text-sm text-gray-600">Loading treatments...</span>
+                        </div>
+                      ) : treatmentsError ? (
+                        <div className="flex items-center justify-center py-4">
+                          <AlertTriangle className="h-4 w-4 text-red-500 mr-2" />
+                          <span className="text-sm text-red-600">Failed to load treatments</span>
+                        </div>
+                      ) : treatments.length === 0 ? (
+                        <div className="flex items-center justify-center py-4">
+                          <span className="text-sm text-gray-600">No treatments available</span>
+                        </div>
+                      ) : (
+                        treatments.map((treatment) => {
+                          const treatmentId = parseInt(treatment.id, 10);
+                          const isChecked = field.value.some((id) => parseInt(id, 10) === treatmentId);
+
+                          return (
+                            <div key={treatment.id} className="flex items-center space-x-3">
+                              <Checkbox
+                                id={`treatment-${treatment.id}`}
+                                checked={isChecked}
+                                onCheckedChange={(checked) => {
+                                  const newValue = checked
+                                    ? [...field.value, treatmentId]
+                                    : field.value.filter((id) => parseInt(id, 10) !== treatmentId);
+                                  field.onChange(newValue);
+                                  handleFieldChange('treatments', newValue);
+                                }}
+                                className="data-[state=checked]:bg-slate-900 data-[state=checked]:border-slate-900"
+                              />
+                              <label
+                                htmlFor={`treatment-${treatment.id}`}
+                                className="text-sm text-gray-700 cursor-pointer flex-1"
+                              >
+                                {treatment.name}
+                              </label>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </FormControl>
+                  <FormMessage className="flex items-center gap-1 text-red-500">
+                    {form.formState.errors.treatments && (
+                      <>
+                        <AlertTriangle className="h-4 w-4" />
+                        {form.formState.errors.treatments.message}
+                      </>
+                    )}
+                  </FormMessage>
+                </FormItem>
+              )}
+            />
+
+            {/* Available Times */}
+            <FormField
+              control={form.control}
+              name="times"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Available Times (9:00 AM - 7:00 PM)</FormLabel>
+                  <FormControl>
+                    <div className="grid grid-cols-2 gap-3 max-h-40 overflow-y-auto border border-gray-300 rounded-md p-3">
+                      {timeSlots.map((time) => {
+                        const isChecked = field.value.includes(time);
+
+                        return (
+                          <div key={time} className="flex items-center space-x-2">
+                            <Checkbox
+                              id={`time-${time}`}
+                              checked={isChecked}
+                              onCheckedChange={(checked) => {
+                                const newValue = checked
+                                  ? [...field.value, time]
+                                  : field.value.filter((t) => t !== time);
+                                field.onChange(newValue);
+                                handleFieldChange('times', newValue);
+                              }}
+                              className="data-[state=checked]:bg-slate-900 data-[state=checked]:border-slate-900"
+                            />
+                            <label htmlFor={`time-${time}`} className="text-sm text-gray-700 cursor-pointer">
+                              {time}
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </FormControl>
+                  <FormMessage className="flex items-center gap-1 text-red-500">
+                    {form.formState.errors.times && (
+                      <>
+                        <AlertTriangle className="h-4 w-4" />
+                        {form.formState.errors.times.message}
+                      </>
+                    )}
+                  </FormMessage>
+                </FormItem>
+              )}
+            />
+
             {/* Image (Optional) */}
             <FormField
               control={form.control}
@@ -502,15 +786,15 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
                           type="button"
                           variant="outline"
                           className="w-full border-gray-300"
-                          onClick={() => document.getElementById('image-upload').click()}
+                          onClick={() => document.getElementById('image-upload-edit').click()}
                         >
                           <Upload className="h-4 w-4 mr-2" />
                           Choose Image
                         </Button>
                         <Input
-                          id="image-upload"
+                          id="image-upload-edit"
                           type="file"
-                          accept="image/*"
+                          accept="image/png, image/jpeg, image/gif"
                           className="hidden"
                           onChange={(e) => handleImageChange(e, field)}
                         />
@@ -528,6 +812,14 @@ const EditTherapist = ({ therapist, open, onOpenChange }) => {
                 </FormItem>
               )}
             />
+
+            {/* Loading indicator when updating */}
+            {mutation.isPending && (
+              <div className="flex items-center justify-center py-4">
+                <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                <span className="text-sm text-gray-600">Updating therapist...</span>
+              </div>
+            )}
           </form>
         </Form>
       </SheetContent>

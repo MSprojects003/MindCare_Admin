@@ -1,4 +1,3 @@
-
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, MoreVertical, Edit, Trash, Loader2, Eye } from 'lucide-react';
@@ -31,6 +30,24 @@ import axios from 'axios';
 import AddTherapist from './AddTherapist';
 import EditTherapist from './EditTherapist';
 import ViewTherapist from './ViewTherapist';
+
+// Skeleton component for loading state
+const TherapistSkeleton = () => {
+  return (
+    <div className="space-y-4">
+      {[...Array(5)].map((_, index) => (
+        <div key={index} className="flex items-center space-x-4 p-4 border-b border-gray-200">
+          <div className="rounded-full bg-gray-200 h-10 w-10 animate-pulse"></div>
+          <div className="flex-1 space-y-2">
+            <div className="h-4 bg-gray-200 rounded w-3/4 animate-pulse"></div>
+            <div className="h-4 bg-gray-200 rounded w-1/2 animate-pulse"></div>
+          </div>
+          <div className="h-4 bg-gray-200 rounded w-1/4 animate-pulse"></div>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 // Function to calculate age from date_of_birth
 const calculateAge = (dateOfBirth) => {
@@ -68,6 +85,8 @@ const Therapist = () => {
       return response.data.data.map(therapist => ({
         id: therapist.id,
         name: therapist.full_name,
+        date_of_birth: therapist.date_of_birth,
+        nic_number: therapist.nic_number,
         age: calculateAge(therapist.date_of_birth),
         phone: therapist.phone,
         email: therapist.email,
@@ -207,7 +226,7 @@ const Therapist = () => {
       <hr className="border-gray-200 mb-6" />
 
       {/* Loading State */}
-      {isLoading && <div className="text-center text-gray-600">Loading therapists...</div>}
+      {isLoading && <TherapistSkeleton />}
 
       {/* Error State */}
       {error && <div className="text-center text-red-600">Error fetching therapists</div>}
@@ -251,7 +270,14 @@ const Therapist = () => {
                   </td>
                   <td className="px-4 py-3">
                     <Avatar>
-                      <AvatarImage src={therapist.image} alt={therapist.name} />
+                      <AvatarImage
+                        src={therapist.image}
+                        alt={therapist.name}
+                        onError={(e) => {
+                          console.error(`Failed to load image for ${therapist.name}: ${therapist.image}`);
+                          e.target.style.display = 'none';
+                        }}
+                      />
                       <AvatarFallback className="bg-gray-200 text-gray-600">
                         {therapist.name.charAt(0)}
                       </AvatarFallback>

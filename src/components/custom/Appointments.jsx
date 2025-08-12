@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import axios from 'axios';
 import { Search, MoreVertical, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -23,7 +25,52 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { format } from 'date-fns';
+import { toast } from 'sonner';
 import ProcessAppointment from './ProcessAppointment';
+
+// Skeleton Component
+const Skeleton = ({ className, ...props }) => {
+  return (
+    <div
+      className={`animate-pulse rounded-md bg-gray-200 ${className || ''}`}
+      {...props}
+    />
+  )
+}
+
+// Table Skeleton Component
+const TableSkeleton = ({ rows = 5, columns = 9 }) => (
+  <div className="overflow-x-auto overflow-y-auto max-h-[600px] border border-gray-200 rounded-lg">
+    <table className="w-full table-auto border-collapse">
+      <thead>
+        <tr className="bg-gray-100 sticky top-0 z-10">
+          {Array.from({ length: columns }).map((_, i) => (
+            <th key={i} className="px-4 py-3 text-left">
+              <Skeleton className="h-4 w-20" />
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {Array.from({ length: rows }).map((_, rowIndex) => (
+          <tr key={rowIndex} className="border-b border-gray-200">
+            {Array.from({ length: columns }).map((_, colIndex) => (
+              <td key={colIndex} className="px-4 py-3">
+                {colIndex === columns - 2 ? ( // Status column
+                  <Skeleton className="h-6 w-16 rounded-full" />
+                ) : colIndex === columns - 1 ? ( // Actions column
+                  <Skeleton className="h-8 w-8" />
+                ) : (
+                  <Skeleton className="h-4 w-full" />
+                )}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+);
 
 const Appointments = () => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -31,45 +78,45 @@ const Appointments = () => {
   const [isViewOpen, setIsViewOpen] = useState(false);
   const [selectedAppointment, setSelectedAppointment] = useState(null);
 
-  // Dummy data for the table
-  const appointments = [
-    {
-      id: 1,
-      appointmentNo: 'APP001',
-      patientName: 'Alice Brown',
-      treatment: 'Massage Therapy',
-      doctor: 'Dr. John Doe',
-      date: new Date('2025-08-01'),
-      time: '10:00 AM',
-      price: 50.0,
-      status: 'Pending',
+  // Fetch all appointments using react-query
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['appointments'],
+    queryFn: async () => {
+      console.log('Fetching appointments from: http://localhost:5000/api/appointments');
+      const response = await axios.get('http://localhost:5000/api/appointments', {
+        timeout: 10000,
+      });
+      console.log('API response:', response.data);
+      return response.data.appointments.map((appt) => ({
+        id: appt.id,
+        appointmentNo: `APP${String(appt.id).padStart(3, '0')}`,
+        patientName: appt.patient_name || 'Unknown',
+        treatment: appt.treatment_name || 'Unknown',
+        doctor: appt.therapist_name || 'Unknown',
+        date: new Date(appt.date),
+        time: appt.time,
+        price: 50.0 + appt.treatment_id * 10.0, // Mock price based on treatment_id
+        status: appt.status.charAt(0).toUpperCase() + appt.status.slice(1), // Capitalize status
+      }));
     },
-    {
-      id: 2,
-      appointmentNo: 'APP002',
-      patientName: 'Bob Wilson',
-      treatment: 'Physical Therapy',
-      doctor: 'Dr. Jane Smith',
-      date: new Date('2025-07-30'),
-      time: '2:30 PM',
-      price: 75.0,
-      status: 'Completed',
+    onError: (error) => {
+      console.error('Fetch error:', {
+        message: error.message,
+        response: error.response ? {
+          status: error.response.status,
+          data: error.response.data,
+        } : null,
+      });
+      toast.error(error.response?.data?.error || 'Failed to fetch appointments', {
+        style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+        icon: '❌',
+        duration: 3000,
+      });
     },
-    {
-      id: 3,
-      appointmentNo: 'APP003',
-      patientName: 'Clara Davis',
-      treatment: 'Acupuncture',
-      doctor: 'Dr. Mike Johnson',
-      date: new Date('2025-08-02'),
-      time: '11:15 AM',
-      price: 60.0,
-      status: 'Pending',
-    },
-  ];
+  });
 
   // Filter appointments based on search query and status
-  const filteredAppointments = appointments.filter((appointment) => {
+  const filteredAppointments = (data || []).filter((appointment) => {
     const matchesSearch =
       appointment.doctor.toLowerCase().includes(searchQuery.toLowerCase()) ||
       appointment.appointmentNo.toLowerCase().includes(searchQuery.toLowerCase());
@@ -105,6 +152,10 @@ const Appointments = () => {
     setIsViewOpen(true);
   };
 
+  const formatDate = (date) => {
+    return format(date, 'MMM dd, yyyy');
+  };
+
   return (
     <div className="p-6 w-full">
       {/* Title and Filter Row */}
@@ -125,10 +176,12 @@ const Appointments = () => {
             <SelectTrigger className="w-40 border-gray-300">
               <SelectValue placeholder="Filter by status" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="bg-white">
               <SelectItem value="All">All</SelectItem>
               <SelectItem value="Pending">Pending</SelectItem>
-              <SelectItem value="Completed">Completed</SelectItem>
+              <SelectItem value="Confirmed">Confirmed</SelectItem>
+              <SelectItem value="Cancelled">Cancelled</SelectItem>
+              <SelectItem value="Waiting">Waiting</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -137,81 +190,101 @@ const Appointments = () => {
       {/* Divider */}
       <hr className="border-gray-200 mb-6" />
 
+      {/* Loading State with Skeleton */}
+      {isLoading && <TableSkeleton rows={5} columns={9} />}
+
+      {/* Error State */}
+      {isError && (
+        <div className="text-center py-10 text-red-500">
+          Error: Failed to fetch appointments
+        </div>
+      )}
+
+      {/* No Data State */}
+      {!isLoading && !isError && filteredAppointments.length === 0 && (
+        <div className="text-center py-10 text-gray-500">
+          No appointments found.
+        </div>
+      )}
+
       {/* Appointments Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full table-auto border-collapse">
-          <thead>
-            <tr className="bg-gray-100">
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Appointment No</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Patient Name</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Treatment</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Doctor</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Date</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Time</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Price ($)</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Status</th>
-              <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredAppointments.map((appointment) => (
-              <tr key={appointment.id} className="border-b border-gray-200 hover:bg-gray-50">
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={appointment.appointmentNo} maxLength={10} />
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={appointment.patientName} />
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={appointment.treatment} />
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={appointment.doctor} />
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={format(appointment.date, 'MMM dd, yyyy')} maxLength={12} />
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={appointment.time} maxLength={10} />
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-700">
-                  <TruncatedCell value={appointment.price.toFixed(2)} maxLength={10} />
-                </td>
-                <td className="px-4 py-3 text-sm">
-                  <span
-                    className={cn(
-                      'px-2 py-1 rounded-full text-xs font-medium',
-                      appointment.status === 'Pending'
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-green-100 text-green-700'
-                    )}
-                  >
-                    {appointment.status}
-                  </span>
-                </td>
-                <td className="px-4 py-3">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="sm">
-                        <MoreVertical className="h-4 w-4 text-gray-600" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="bg-white">
-                      <DropdownMenuItem
-                        onClick={() => handleViewDetails(appointment)}
-                        className="flex items-center gap-2"
-                      >
-                        <Eye className="h-4 w-4 text-blue-500" />
-                        View Appointment Details
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </td>
+      {!isLoading && !isError && filteredAppointments.length > 0 && (
+        <div className="overflow-x-auto overflow-y-auto max-h-[600px] border border-gray-200 rounded-lg">
+          <table className="w-full table-auto border-collapse">
+            <thead>
+              <tr className="bg-gray-100 sticky top-0 z-10">
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Appointment No</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Patient Name</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Treatment</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Doctor</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Date</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Time</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Price ($)</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Status</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-gray-600">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {filteredAppointments.map((appointment) => (
+                <tr key={appointment.id} className="border-b border-gray-200 hover:bg-gray-50">
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={appointment.appointmentNo} maxLength={10} />
+                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={appointment.patientName} />
+                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={appointment.treatment} />
+                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={appointment.doctor} />
+                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={formatDate(appointment.date)} maxLength={12} />
+                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={appointment.time} maxLength={10} />
+                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-700">
+                    <TruncatedCell value={appointment.price.toFixed(2)} maxLength={10} />
+                  </td>
+                  <td className="px-4 py-3 text-sm">
+                    <span
+                      className={cn(
+                        'px-2 py-1 rounded-full text-xs font-medium',
+                        appointment.status === 'Pending' ? 'bg-blue-100 text-blue-700' :
+                        appointment.status === 'Confirmed' ? 'bg-green-100 text-green-700' :
+                        appointment.status === 'Cancelled' ? 'bg-red-100 text-red-700' :
+                        'bg-yellow-100 text-yellow-700'
+                      )}
+                    >
+                      {appointment.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="sm">
+                          <MoreVertical className="h-4 w-4 text-gray-600" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="bg-white">
+                        <DropdownMenuItem
+                          onClick={() => handleViewDetails(appointment)}
+                          className="flex items-center gap-2"
+                        >
+                          <Eye className="h-4 w-4 text-blue-500" />
+                          View Appointment Details
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Process Appointment Sheet */}
       {selectedAppointment && (

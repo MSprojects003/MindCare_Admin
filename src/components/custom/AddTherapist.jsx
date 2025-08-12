@@ -1,6 +1,5 @@
-
-import React, { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import React, { useState, useEffect } from 'react';
+import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -29,14 +28,33 @@ import { CalendarIcon, Plus, Upload, AlertTriangle, Loader2 } from 'lucide-react
 import PhoneInput from 'react-phone-input-2';
 import 'react-phone-input-2/lib/style.css';
 import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
 
 const AddTherapist = () => {
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [imagePreview, setImagePreview] = useState(null);
   const queryClient = useQueryClient();
 
+  // Fetch treatments from API
+  const { data: treatmentsData, isLoading: treatmentsLoading, error: treatmentsError } = useQuery({
+    queryKey: ['treatments'],
+    queryFn: async () => {
+      const response = await axios.get('http://localhost:5000/api/treatments');
+      return response.data;
+    },
+  });
+
+  const treatments = treatmentsData?.treatments || [];
+
   // Generate years array (2025 to 1970)
   const years = Array.from({ length: 2025 - 1970 + 1 }, (_, i) => 2025 - i);
+
+  // Available time slots from 9:00 AM to 7:00 PM
+  const timeSlots = [
+    '9:00 AM', '10:00 AM', '11:00 AM', '12:00 PM',
+    '1:00 PM', '2:00 PM', '3:00 PM', '4:00 PM',
+    '5:00 PM', '6:00 PM', '7:00 PM'
+  ];
 
   // Initialize React Hook Form
   const form = useForm({
@@ -52,6 +70,8 @@ const AddTherapist = () => {
       workStartYear: '',
       password: '',
       image: null,
+      treatments: [],
+      times: [],
     },
   });
 
@@ -69,6 +89,8 @@ const AddTherapist = () => {
         formData.append('nic_number', data.nicNumber);
         formData.append('work_start_year', data.workStartYear);
         formData.append('password', data.password);
+        formData.append('treatments', JSON.stringify(data.treatments)); // Send as JSON string
+        formData.append('times', JSON.stringify(data.times)); // Send as JSON string
         if (data.image) {
           formData.append('image', data.image);
         }
@@ -494,6 +516,112 @@ const AddTherapist = () => {
                       <>
                         <AlertTriangle className="h-4 w-4" />
                         {form.formState.errors.password.message}
+                      </>
+                    )}
+                  </FormMessage>
+                </FormItem>
+              )}
+            />
+
+            {/* Treatments */}
+            <FormField
+              control={form.control}
+              name="treatments"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Available Treatments</FormLabel>
+                  <FormControl>
+                    <div className="space-y-3 max-h-40 overflow-y-auto border border-gray-300 rounded-md p-3">
+                      {treatmentsLoading ? (
+                        <div className="flex items-center justify-center py-4">
+                          <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                          <span className="text-sm text-gray-600">Loading treatments...</span>
+                        </div>
+                      ) : treatmentsError ? (
+                        <div className="flex items-center justify-center py-4">
+                          <AlertTriangle className="h-4 w-4 text-red-500 mr-2" />
+                          <span className="text-sm text-red-600">Failed to load treatments</span>
+                        </div>
+                      ) : treatments.length === 0 ? (
+                        <div className="flex items-center justify-center py-4">
+                          <span className="text-sm text-gray-600">No treatments available</span>
+                        </div>
+                      ) : (
+                        treatments.map((treatment) => (
+                          <div key={treatment.id} className="flex items-center space-x-3">
+                            <Checkbox
+                              id={`treatment-${treatment.id}`}
+                              checked={field.value.includes(treatment.id)}
+                              onCheckedChange={(checked) => {
+                                if (checked) {
+                                  field.onChange([...field.value, treatment.id]);
+                                } else {
+                                  field.onChange(field.value.filter(id => id !== treatment.id));
+                                }
+                              }}
+                              className="data-[state=checked]:bg-slate-900 data-[state=checked]:border-slate-900"
+                            />
+                            <label
+                              htmlFor={`treatment-${treatment.id}`}
+                              className="text-sm text-gray-700 cursor-pointer flex-1"
+                            >
+                              {treatment.name}
+                            </label>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </FormControl>
+                  <FormMessage className="flex items-center gap-1 text-red-600">
+                    {form.formState.errors.treatments && (
+                      <>
+                        <AlertTriangle className="h-4 w-4" />
+                        {form.formState.errors.treatments.message}
+                      </>
+                    )}
+                  </FormMessage>
+                </FormItem>
+              )}
+            />
+
+            {/* Available Times */}
+            <FormField
+              control={form.control}
+              name="times"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Available Times (9:00 AM - 7:00 PM)</FormLabel>
+                  <FormControl>
+                    <div className="grid grid-cols-2 gap-3 max-h-40 overflow-y-auto border border-gray-300 rounded-md p-3">
+                      {timeSlots.map((time) => (
+                        <div key={time} className="flex items-center space-x-2">
+                          <Checkbox
+                            id={`time-${time}`}
+                            checked={field.value.includes(time)}
+                            onCheckedChange={(checked) => {
+                              if (checked) {
+                                field.onChange([...field.value, time]);
+                              } else {
+                                field.onChange(field.value.filter(t => t !== time));
+                              }
+                            }}
+                            className="data-[state=checked]:bg-slate-900 data-[state=checked]:border-slate-900"
+                          />
+                          <label
+                            htmlFor={`time-${time}`}
+                            className="text-sm text-gray-700 cursor-pointer"
+                          >
+                            {time}
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  </FormControl>
+                  <FormMessage className="flex items-center gap-1 text-red-600">
+                    {form.formState.errors.times && (
+                      <>
+                        <AlertTriangle className="h-4 w-4" />
+                        {form.formState.errors.times.message}
                       </>
                     )}
                   </FormMessage>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Upload, AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
@@ -19,64 +19,169 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { toast } from 'sonner';
+import axios from 'axios';
+
+// Custom debounce function
+const debounce = (func, wait) => {
+  let timeout;
+  return (...args) => {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => func(...args), wait);
+  };
+};
+
+// Deep comparison to detect changes
+const hasChanges = (current, initial) => {
+  const keys = Object.keys(current);
+  for (const key of keys) {
+    if (key === 'image') {
+      if (current[key] !== initial[key]) {
+        return true;
+      }
+    } else if (current[key] !== initial[key]) {
+      return true;
+    }
+  }
+  return false;
+};
 
 const EditTreatment = ({ treatment, open, onOpenChange }) => {
-  // Initialize React Hook Form
+  const queryClient = useQueryClient();
+  const [imagePreview, setImagePreview] = useState(treatment?.image_path || null);
+  const [initialValues, setInitialValues] = useState({});
+  const [changedFields, setChangedFields] = useState({});
+
   const form = useForm({
     defaultValues: {
       name: '',
       description: '',
-      hourlyRate: '',
+      price: '',
       image: null,
     },
   });
 
-  // State for image preview
-  const [imagePreview, setImagePreview] = useState(treatment?.image || null);
-
-  // Pre-fill form with treatment data
   useEffect(() => {
-    if (treatment) {
-      form.reset({
+    if (treatment && open) {
+      const defaultValues = {
         name: treatment.name || '',
         description: treatment.description || '',
-        hourlyRate: treatment.hourlyRate ? treatment.hourlyRate.toString() : '',
-        image: null, // Reset to allow new image upload
-      });
-      setImagePreview(treatment.image || null);
+        price: treatment.price ? treatment.price.toString() : '',
+        image: null,
+      };
+      form.reset(defaultValues);
+      setInitialValues(defaultValues);
+      setImagePreview(treatment.image_path || null);
+      setChangedFields({});
     }
-  }, [treatment, form]);
+  }, [treatment, open, form]);
 
-  // Define mutation for form submission
   const mutation = useMutation({
     mutationFn: async (data) => {
-      // Simulate API call
-      console.log('Updated treatment data:', JSON.stringify({ id: treatment?.id, ...data }, null, 2));
-      return data;
+      const formData = new FormData();
+      formData.append('name', data.name);
+      formData.append('description', data.description);
+      formData.append('price', data.price);
+      if (data.image) {
+        formData.append('image', data.image);
+      }
+
+      const formDataEntries = {};
+      for (let [key, value] of formData.entries()) {
+        formDataEntries[key] = value instanceof File ? value.name : value;
+      }
+      console.log('Sending FormData:', formDataEntries);
+
+      const response = await axios.put(`http://localhost:5000/api/treatments/${treatment.id}`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 10000,
+      });
+      console.log('PUT response:', {
+        status: response.status,
+        data: response.data,
+      });
+      return response.data;
+    },
+    onSuccess: (data) => {
+      console.log('PUT onSuccess:', data);
+      toast.success(data.message || 'Treatment updated successfully', {
+        style: { background: '#d1fae5', color: '#065f46', fontWeight: 'bold' },
+        icon: '✅',
+        duration: 3000,
+      });
+      queryClient.invalidateQueries(['treatments']);
+      setInitialValues(form.getValues());
+      setChangedFields({});
+    },
+    onError: (error) => {
+      console.error('PUT error:', {
+        message: error.message,
+        response: error.response ? {
+          status: error.response.status,
+          data: error.response.data,
+        } : null,
+        code: error.code,
+      });
+      toast.error(error.response?.data?.error || 'Failed to update treatment', {
+        style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+        icon: '❌',
+        duration: 5000,
+      });
     },
   });
 
-  // Handle form submission
-  const onSubmit = (data) => {
-    const formattedData = {
-      ...data,
-      hourlyRate: parseFloat(data.hourlyRate), // Ensure hourlyRate is a number
-      image: data.image ? data.image.name : treatment?.image || null, // Retain existing image if no new one
-    };
-    mutation.mutate(formattedData);
-    onOpenChange(false); // Close sheet after submission
+  const debouncedMutate = debounce((data) => {
+    if (data.name && data.price && parseFloat(data.price) > 0 && hasChanges(data, initialValues)) {
+      mutation.mutate(data);
+    }
+  }, 500);
+
+  const handleFieldChange = (fieldName, value, field) => {
+    field.onChange(value);
+    setChangedFields((prev) => ({ ...prev, [fieldName]: value }));
   };
 
-  // Handle image file selection
+  const triggerUpdate = () => {
+    const formData = form.getValues();
+    debouncedMutate({
+      ...formData,
+      price: parseFloat(formData.price) || 0,
+      image: formData.image,
+    });
+  };
+
   const handleImageChange = (event, field) => {
     const file = event.target.files[0];
     if (file) {
+      if (file.size > 2 * 1024 * 1024) {
+        toast.error('Image size exceeds 2MB limit', {
+          style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+          icon: '❌',
+          duration: 5000,
+        });
+        field.onChange(null);
+        setImagePreview(treatment?.image_path || null);
+        return;
+      }
+      const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/gif'];
+      if (!allowedTypes.includes(file.type)) {
+        toast.error('Invalid image type. Allowed: png, jpg, jpeg, gif', {
+          style: { background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' },
+          icon: '❌',
+          duration: 5000,
+        });
+        field.onChange(null);
+        setImagePreview(treatment?.image_path || null);
+        return;
+      }
       field.onChange(file);
       const previewUrl = URL.createObjectURL(file);
       setImagePreview(previewUrl);
+      handleFieldChange('image', file);
     } else {
       field.onChange(null);
-      setImagePreview(treatment?.image || null);
+      setImagePreview(treatment?.image_path || null);
+      handleFieldChange('image', null);
     }
   };
 
@@ -87,8 +192,7 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
           <SheetTitle className="text-xl font-bold text-gray-800">Edit Treatment</SheetTitle>
         </SheetHeader>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6 mt-6">
-            {/* Treatment Name */}
+          <form className="space-y-6 mt-6">
             <FormField
               control={form.control}
               name="name"
@@ -97,7 +201,13 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                 <FormItem>
                   <FormLabel>Treatment Name</FormLabel>
                   <FormControl>
-                    <Input placeholder="Enter treatment name" {...field} className="border-gray-300" />
+                    <Input
+                      placeholder="Enter treatment name"
+                      {...field}
+                      onChange={(e) => handleFieldChange('name', e.target.value, field)}
+                      onBlur={triggerUpdate}
+                      className="border-gray-300"
+                    />
                   </FormControl>
                   <FormMessage className="flex items-center gap-1 text-red-500">
                     {form.formState.errors.name && (
@@ -110,8 +220,6 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                 </FormItem>
               )}
             />
-
-            {/* Description */}
             <FormField
               control={form.control}
               name="description"
@@ -120,7 +228,13 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                 <FormItem>
                   <FormLabel>Description</FormLabel>
                   <FormControl>
-                    <Input placeholder="Enter description" {...field} className="border-gray-300" />
+                    <Input
+                      placeholder="Enter description"
+                      {...field}
+                      onChange={(e) => handleFieldChange('description', e.target.value, field)}
+                      onBlur={triggerUpdate}
+                      className="border-gray-300"
+                    />
                   </FormControl>
                   <FormMessage className="flex items-center gap-1 text-red-500">
                     {form.formState.errors.description && (
@@ -133,43 +247,42 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                 </FormItem>
               )}
             />
-
-            {/* Hourly Rate */}
             <FormField
               control={form.control}
-              name="hourlyRate"
+              name="price"
               rules={{
-                required: 'Hourly rate is required',
+                required: 'Price is required',
                 pattern: {
                   value: /^\d+(\.\d{1,2})?$/,
                   message: 'Enter a valid number (e.g., 50 or 50.00)',
                 },
+                validate: (value) => parseFloat(value) > 0 || 'Price must be a positive number',
               }}
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Hourly Rate ($)</FormLabel>
+                  <FormLabel>Price ($)</FormLabel>
                   <FormControl>
                     <Input
                       type="number"
                       step="0.01"
-                      placeholder="Enter hourly rate"
+                      placeholder="Enter price"
                       {...field}
+                      onChange={(e) => handleFieldChange('price', e.target.value, field)}
+                      onBlur={triggerUpdate}
                       className="border-gray-300"
                     />
                   </FormControl>
                   <FormMessage className="flex items-center gap-1 text-red-500">
-                    {form.formState.errors.hourlyRate && (
+                    {form.formState.errors.price && (
                       <>
                         <AlertTriangle className="h-4 w-4" />
-                        {form.formState.errors.hourlyRate.message}
+                        {form.formState.errors.price.message}
                       </>
                     )}
                   </FormMessage>
                 </FormItem>
               )}
             />
-
-            {/* Image (Optional) */}
             <FormField
               control={form.control}
               name="image"
@@ -178,7 +291,6 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                   <FormLabel>Image (Optional)</FormLabel>
                   <FormControl>
                     <div className="space-y-4">
-                      {/* Image Preview */}
                       <div className="flex justify-center">
                         {imagePreview ? (
                           <img
@@ -192,7 +304,6 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                           </div>
                         )}
                       </div>
-                      {/* Image Upload Button */}
                       <div className="flex items-center gap-2">
                         <Button
                           type="button"
@@ -206,9 +317,10 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                         <Input
                           id="image-upload"
                           type="file"
-                          accept="image/*"
+                          accept="image/png,image/jpeg,image/jpg,image/gif"
                           className="hidden"
                           onChange={(e) => handleImageChange(e, field)}
+                          onBlur={triggerUpdate}
                         />
                       </div>
                     </div>
@@ -224,15 +336,6 @@ const EditTreatment = ({ treatment, open, onOpenChange }) => {
                 </FormItem>
               )}
             />
-
-            {/* Submit Button */}
-            <Button
-              type="submit"
-              className="w-full bg-slate-900 hover:bg-slate-800 text-white"
-              disabled={mutation.isLoading}
-            >
-              Save Changes
-            </Button>
           </form>
         </Form>
       </SheetContent>
